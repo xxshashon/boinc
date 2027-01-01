@@ -1,0 +1,48 @@
+From 7bc4c07ba9ac05d9b434de8a5d6ddb9db9599b1d Mon Sep 17 00:00:00 2001
+From: BOINC fixes <boinc-fixes@localhost>
+Date: Fri, 1 Jan 2027 22:43:46 +0100
+Subject: [PATCH 1/4] sched: discard oversize msg_from_host messages
+
+msg_from_host messages longer than MSG_FROM_HOST_BLOB_SIZE (256 KB)
+were silently truncated by safe_strcpy(), losing the end of the
+message and possibly corrupting its XML.
+
+Discard oversize messages cleanly: log a warning, tell the user via
+a reply message, and keep the ack so the client doesn't resend the
+message endlessly.
+
+Fixes #7501
+---
+ sched/handle_request.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/sched/handle_request.cpp b/sched/handle_request.cpp
+index 690349b..597f7a7 100644
+--- a/sched/handle_request.cpp
++++ b/sched/handle_request.cpp
+@@ -1149,6 +1149,22 @@ void handle_msgs_from_host() {
+     for (const MSG_FROM_HOST_DESC& md: g_request->msgs_from_host) {
+         g_reply->send_msg_ack = true;
+         mfh.clear();
++        if (md.msg_text.size() >= sizeof(mfh.xml)) {
++            // the message would be silently truncated by the
++            // safe_strcpy() below, losing its end
++            // and possibly corrupting its XML.
++            // Discard it; the ack stays set,
++            // so the client doesn't resend it endlessly.
++            log_messages.printf(MSG_WARNING,
++                "[HOST#%lu] msg from host too large (%lu bytes), discarding\n",
++                g_reply->host.id, (unsigned long)md.msg_text.size()
++            );
++            g_reply->insert_message(
++                "A message from your host was too large and was discarded.",
++                "notice"
++            );
++            continue;
++        }
+         mfh.create_time = time(0);
+         safe_strcpy(mfh.variety, md.variety);
+         mfh.hostid = g_reply->host.id;
+-- 
+2.56.1.windows.2
+

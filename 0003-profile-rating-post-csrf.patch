@@ -1,0 +1,153 @@
+From bc9527cddf52a7130424ed866dd852c66de374ab Mon Sep 17 00:00:00 2001
+From: BOINC fixes <boinc-fixes@localhost>
+Date: Fri, 1 Jan 2027 22:43:47 +0100
+Subject: [PATCH 3/4] web: profile rating via POST with CSRF protection, one
+ vote per user
+
+profile_rate.php incremented recommend/reject on the profile on
+every GET request, with no record of who voted. A single user (or
+a CSRF attack via a disguised image on another site) could push a
+profile up or down without limit; the counters feed the User of
+the Day selection.
+
+- add a profile_ratings table recording one vote per (user, profile)
+- add a BoincProfileRating class to boinc_db.inc
+- switch profile_rate.php to POST with a form_tokens()/check_tokens()
+  CSRF check, and reject duplicate votes
+- replace the GET links in profile.inc with POST forms
+
+Fixes #7547
+---
+ db/schema.sql              | 13 +++++++++++++
+ html/inc/boinc_db.inc      | 16 ++++++++++++++++
+ html/inc/profile.inc       | 29 +++++++++++++++++++++--------
+ html/user/profile_rate.php | 16 ++++++++++++----
+ 4 files changed, 62 insertions(+), 12 deletions(-)
+
+diff --git a/db/schema.sql b/db/schema.sql
+index c8de716..40d7b96 100644
+--- a/db/schema.sql
++++ b/db/schema.sql
+@@ -454,6 +454,19 @@ create table profile (
+     primary key (userid)
+ ) engine=InnoDB;
+ 
++-- recommend/reject votes on profiles
++-- one row per (voter, profile) pair,
++-- used to enforce one vote per user per profile
++-- vote is 'recommend' or 'reject'
++--
++create table profile_ratings (
++    userid                  integer         not null,       -- voter
++    profile_userid          integer         not null,
++    create_time             integer         not null,
++    vote                    varchar(10)     not null,
++    primary key (userid, profile_userid)
++) engine=InnoDB;
++
+ -- message board category
+ -- help desk is a group of categories that are handled separately
+ --
+diff --git a/html/inc/boinc_db.inc b/html/inc/boinc_db.inc
+index 7815468..cc62017 100644
+--- a/html/inc/boinc_db.inc
++++ b/html/inc/boinc_db.inc
+@@ -551,6 +551,22 @@ class BoincProfile {
+     }
+ }
+ 
++// recommend/reject votes on profiles; see the profile_ratings table
++#[AllowDynamicProperties]
++class BoincProfileRating {
++    static function insert($clause) {
++        $db = BoincDb::get();
++        return $db->insert('profile_ratings', $clause);
++    }
++    static function lookup($userid, $profile_userid) {
++        $db = BoincDb::get();
++        return $db->lookup(
++            'profile_ratings', 'BoincProfileRating',
++            "userid=$userid and profile_userid=$profile_userid"
++        );
++    }
++}
++
+ #[AllowDynamicProperties]
+ class BoincTeamAdmin {
+     static function insert($clause) {
+diff --git a/html/inc/profile.inc b/html/inc/profile.inc
+index e4a81e0..4f83eb1 100644
+--- a/html/inc/profile.inc
++++ b/html/inc/profile.inc
+@@ -262,14 +262,27 @@ function show_profile($user, $logged_in_user, $screen_mode = false) {
+ 
+     if (!$can_edit and !$screen_mode) {
+         row1(tra("Your feedback on this profile"));
+-        row2(
+-            tra("Recommend this profile for User of the Day:"),
+-            tra("I %1 like %2 this profile", "<a href=\"profile_rate.php?userid=".$user->id."&vote=recommend\">", "</a>")
+-        );
+-        row2(
+-            tra("Alert administrators to an offensive profile:"),
+-            tra("I %1 do not like %2 this profile", "<a href=\"profile_rate.php?userid=".$user->id."&vote=reject\">", "</a>")
+-        );
++        if ($logged_in_user) {
++            // rate via POST with CSRF protection; see profile_rate.php
++            row2(
++                tra("Recommend this profile for User of the Day:"),
++                "<form method=\"post\" action=\"profile_rate.php\">
++                <input type=\"hidden\" name=\"userid\" value=\"".$user->id."\">
++                <input type=\"hidden\" name=\"vote\" value=\"recommend\">
++                ".form_tokens()."
++                <input class=\"btn btn-sm\" type=\"submit\" value=\"".tra("like this profile")."\">
++                </form>"
++            );
++            row2(
++                tra("Alert administrators to an offensive profile:"),
++                "<form method=\"post\" action=\"profile_rate.php\">
++                <input type=\"hidden\" name=\"userid\" value=\"".$user->id."\">
++                <input type=\"hidden\" name=\"vote\" value=\"reject\">
++                ".form_tokens()."
++                <input class=\"btn btn-sm\" type=\"submit\" value=\"".tra("do not like this profile")."\">
++                </form>"
++            );
++        }
+     }
+ }
+ 
+diff --git a/html/user/profile_rate.php b/html/user/profile_rate.php
+index bc5c2eb..5decc48 100644
+--- a/html/user/profile_rate.php
++++ b/html/user/profile_rate.php
+@@ -21,16 +21,24 @@ require_once("../inc/boinc_db.inc");
+ 
+ if (DISABLE_PROFILES) error_page("Profiles are disabled");
+ 
+-check_get_args(array("userid", "vote"));
+-
+-$userid = get_int('userid');
+-$vote = get_str('vote');
++$userid = post_int('userid');
++$vote = post_str('vote');
+ 
+ $logged_in_user = get_logged_in_user();
++check_tokens();
++
+ if ($vote != "recommend" && $vote != "reject") {
+     error_page(tra("Invalid vote type:")." ".htmlentities($vote));
+ }
+ 
++// ignore repeat votes: only one vote per user per profile
++if (BoincProfileRating::lookup($logged_in_user->id, $userid)) {
++    error_page(tra("You have already rated this profile."));
++}
++
++BoincProfileRating::insert(
++    "(userid, profile_userid, create_time, vote) values ($logged_in_user->id, $userid, ".time().", '$vote')"
++);
+ BoincProfile::update_aux("$vote=$vote+1 WHERE userid = $userid");
+ 
+ page_head(tra("Vote Recorded"));
+-- 
+2.56.1.windows.2
+

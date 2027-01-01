@@ -1,0 +1,109 @@
+From 0d4c14e13740e31122874e022dd5a0ba96b8400d Mon Sep 17 00:00:00 2001
+From: BOINC fixes <boinc-fixes@localhost>
+Date: Fri, 1 Jan 2027 22:43:47 +0100
+Subject: [PATCH 4/4] web: team import - never create an ownerless team,
+ respect membership
+
+The BOINC-wide team import associated 0 as the owner ID of a newly
+created team when ENROLL consent was enabled, leaving a team
+without owner. It also never associated an existing user with the
+new team as its owner, and always moved the owner into the new
+team even if they were already a member of another team.
+
+- remove the consent check and always create a missing user on
+  import (the account is a non-functional shell; terms-of-use
+  consent is requested on first login)
+- always associate the user (existing or just created) as the new
+  team's owner, instead of owner ID 0
+- don't make an existing owner a team member if they are already
+  a member of another team
+
+Fixes #7608
+---
+ html/ops/team_import.php | 46 ++++++++++++++++++----------------------
+ 1 file changed, 21 insertions(+), 25 deletions(-)
+
+diff --git a/html/ops/team_import.php b/html/ops/team_import.php
+index e48846b..1e19728 100644
+--- a/html/ops/team_import.php
++++ b/html/ops/team_import.php
+@@ -26,7 +26,6 @@ require_once("../inc/user_util.inc");
+ require_once("../inc/team.inc");
+ require_once("../inc/email.inc");
+ require_once("../project/project.inc");
+-require_once("../inc/consent.inc");
+ 
+ if (defined('INVITE_CODES')) {
+     echo "Account creation is protected by invitation codes, so not importing teams";
+@@ -113,47 +112,44 @@ function insert_case($t, $user) {
+         echo "   making team $t->name\n";
+         return;
+     }
+-    $make_user = FALSE;
+     if (!$user) {
+-        list($checkct, $ctid) = check_consent_type(CONSENT_TYPE_ENROLL);
+-        if ($checkct) {
+-            echo "   cannot make user when an consent to terms of use is required\n";
+-        }
+-        else {
+-            echo "   making user $t->user_email\n";
+-            $user = make_user($t->user_email, $t->user_name, random_string());
+-            if (!$user) {
+-                echo "   Can't make user $t->user_email\n";
+-                return;
+-            }
+-            $make_user = TRUE;
++        // The user account created here is a non-functional shell:
++        // its password is random, and the user must go through the
++        // "forgot password" process to use it.
++        // If terms-of-use consent is required,
++        // it will be requested on first login,
++        // so no consent handling is needed here.
++        echo "   making user $t->user_email\n";
++        $user = make_user($t->user_email, $t->user_name, random_string());
++        if (!$user) {
++            echo "   Can't make user $t->user_email\n";
++            return;
+         }
+     }
+     echo "   making team $t->name\n";
+-    // if user was not created, set the userid of a team to be zero
+-    $myid = 0;
+-    if ($make_user) {
+-        $myid = $user->id;
+-    }
++    // always associate the user (existing or just created) as the
++    // team's owner; never create a team with no owner
+     $team = make_team(
+-        $myid, $t->name, $t->url, $t->type, $t->name_html,
++        $user->id, $t->name, $t->url, $t->type, $t->name_html,
+         $t->description, $t->country
+     );
+     if (!$team) {
+         throw new Exception("Can't make team $t->id: ".BoincDb::error());
+     }
+     $team->update("seti_id=$t->id");
+-    if ($user) {
++    // ownership and membership are different things;
++    // don't move a user who is already a member of another team
++    if (!$user->teamid) {
+         $user->update("teamid=$team->id");
++    }
+ 
+-        send_email($user, "Team created on ".PROJECT,
+-        "An instance of the BOINC-wide team '$t->name'
++    send_email($user, "Team created on ".PROJECT,
++    "An instance of the BOINC-wide team '$t->name'
+ has been created on the project:
+ name: ".PROJECT."
+ URL: $master_url
+ "
+-        );
+-    }
++    );
+ }
+ 
+ // There are several cases for a given record:
+-- 
+2.56.1.windows.2
+

@@ -1,0 +1,36 @@
+From 94f324d186846322a028808cb882b808d00a19f0 Mon Sep 17 00:00:00 2001
+From: BOINC fixes <boinc-fixes@localhost>
+Date: Fri, 1 Jan 2027 22:43:46 +0100
+Subject: [PATCH 2/4] sched: reject jobs above the host's size class
+
+When a job's size class was above the host's size class (the host
+is too slow for the job), get_score() only deducted 2 points from
+the score. On servers using 4+ size classes, a fast CPU host that
+has drained the small classes could be sent a GPU-sized job.
+
+Return false instead so the job is excluded entirely.
+
+Fixes #7498
+---
+ sched/sched_score.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/sched/sched_score.cpp b/sched/sched_score.cpp
+index c8eca18..82097a4 100644
+--- a/sched/sched_score.cpp
++++ b/sched/sched_score.cpp
+@@ -155,7 +155,10 @@ bool JOB::get_score(int array_index) {
+         if (target_size == wu_result.workunit.size_class) {
+             score += 5;
+         } else if (target_size < wu_result.workunit.size_class) {
+-            score -= 2;
++            // job's size class is above the host's class
++            // (the host is too slow for the job):
++            // don't send it at all, not just at a lower priority
++            return false;
+         } else {
+             score -= 1;
+         }
+-- 
+2.56.1.windows.2
+
